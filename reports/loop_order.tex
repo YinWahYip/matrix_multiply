@@ -7,7 +7,7 @@
 \usepackage{xcolor}
 \usepackage{booktabs}
 \usepackage{listings}
-\usepackage{url}
+\usepackage[hidelinks]{hyperref} % clickable citations and links
 
 \lstset{basicstyle=\footnotesize\ttfamily, frame=single, columns=fullflexible, keepspaces=true}
 
@@ -63,7 +63,7 @@ Memory is moved into the cache in fixed blocks called \textit{cache lines}. The 
 This detail becomes important later. If many addresses have the same set index bits, they all fight for the same few ways, even when the rest of the cache is empty. These are called \textit{conflict misses} \cite{b2}.
 
 \subsection{Misses per inner loop iteration}
-Following the lecture slides \cite{b5} and CS:APP \cite{b1}, we count how many cache misses each matrix causes in one iteration of the innermost loop, assuming the matrix is too big for the cache. With 32-byte lines (4 doubles, as in the slides), a walk along a row misses once every 4 elements (0.25 misses per iteration) and a walk down a column misses every time (1.0). An element that stays the same in the inner loop is kept in a register and causes no misses. This gives three groups:
+Following the lecture slides \cite{b5} and the textbook by Bryant and O'Hallaron \cite{b1}, we count how many cache misses each matrix causes in one iteration of the innermost loop, assuming the matrix is too big for the cache. With 32-byte lines (4 doubles, as in the slides), a walk along a row misses once every 4 elements (0.25 misses per iteration) and a walk down a column misses every time (1.0). An element that stays the same in the inner loop is kept in a register and causes no misses. This gives three groups:
 
 \begin{table}[htbp]
 \caption{Expected misses per inner loop iteration \cite{b5}}
@@ -81,7 +81,7 @@ $jki$, $kji$ & $i$ & 1.0 & 0.0 & 1.0 & \textbf{2.0} \\
 \end{center}
 \end{table}
 
-So the model says $kij$/$ikj$ should be the fastest, $ijk$/$jik$ in the middle and $jki$/$kji$ the slowest. With 64-byte lines (Intel) a row walk misses only 1 in 8, and with 128-byte lines (M5) only 1 in 16, while a column walk still misses every time. So the gap between the groups should be even bigger on real hardware. The slides show this ranking on an older Core i7 from CS:APP \cite{b1}, where the cycles per iteration also go up when $n$ grows past what the caches can hold.
+So the model says $kij$/$ikj$ should be the fastest, $ijk$/$jik$ in the middle and $jki$/$kji$ the slowest. With 64-byte lines (Intel) a row walk misses only 1 in 8, and with 128-byte lines (M5) only 1 in 16, while a column walk still misses every time. So the gap between the groups should be even bigger on real hardware. The slides show this ranking with a graph from the same textbook \cite{b1}, measured on an older Core i7, where the cycles per iteration also go up when $n$ grows past what the caches can hold.
 
 Note that this model only counts misses caused by the matrix not fitting. It does not include conflict misses, the hardware prefetcher, or the fact that a miss to L2 is much cheaper than a miss to DRAM.
 

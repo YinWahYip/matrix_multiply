@@ -32,8 +32,14 @@ The results and our discussion are in **[ANALYSIS.md](ANALYSIS.md)** (Apple M5) 
 ```
 
 ```bash
-cd reports && tectonic loop_order.tex && tectonic tiling.tex && tectonic combined.tex
+cd reports && tectonic loop_order.tex && tectonic tiling.tex
 ```
+
+```bash
+../.venv/bin/python combine.py
+```
+
+`combine.py` merges the two reports into `combined.pdf` and keeps the citation links clickable.
 
 ## How the code works
 
