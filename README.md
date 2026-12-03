@@ -25,21 +25,18 @@ The results and our discussion are in **[ANALYSIS.md](ANALYSIS.md)** (Apple M5) 
 | `ANALYSIS_WINDOWS.md` | What we found on the Intel i7, and the comparison |
 | `reports/` | The two final IEEE reports (LaTeX source and PDF): `loop_order.pdf`, `tiling.pdf`, and `combined.pdf` with both |
 
-**Building the reports** (needs [tectonic](https://tectonic-typesetting.github.io), e.g. `brew install tectonic`):
+**Building the reports** (needs [tectonic](https://tectonic-typesetting.github.io), e.g. `brew install tectonic`,
+and the `.venv` from the macOS steps below). This makes the figures and both reports:
 
 ```bash
-.venv/bin/python reports/make_figures.py
+reports/build.sh
 ```
+
+To also make `combined.pdf` (both reports in one file, keeping the citation links clickable):
 
 ```bash
-cd reports && tectonic loop_order.tex && tectonic tiling.tex
+reports/build.sh combined
 ```
-
-```bash
-../.venv/bin/python combine.py
-```
-
-`combine.py` merges the two reports into `combined.pdf` and keeps the citation links clickable.
 
 ## How the code works
 
