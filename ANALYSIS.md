@@ -1,7 +1,8 @@
 # Analysis of Results – Apple M5
 
 All numbers below come from `results/mac/` (MacBook with Apple M5, compiled with `clang -O2`).
-The Intel Core i7 results will go in `results/windows/` and can be compared the same way.
+The Intel Core i7 results (i7-13620H on Windows) are in `results/windows/`, analyzed in
+**[ANALYSIS_WINDOWS.md](ANALYSIS_WINDOWS.md)**, which also compares the two machines.
 
 **Machine facts used below** (from `sysctl` on the Mac):
 
@@ -12,6 +13,9 @@ The Intel Core i7 results will go in `results/windows/` and can be compared the 
 | L3 / system cache | system-level cache (size not listed by Apple) | 8 MB |
 | Cache line size | **128 bytes** (16 doubles) | 64 bytes (8 doubles) |
 | Clock speed | ~4.4 GHz (we measured it) | — |
+
+(The i7 in the slides is an older model. The i7-13620H we actually tested has a 48 KB L1, 1.25 MB L2
+per core and 24 MB L3. See ANALYSIS_WINDOWS.md.)
 
 We report **cycles per inner loop iteration** = time per iteration × 4.4 GHz, like the slides.
 Lower is better. Every version does the same `n^3` iterations, so this is a fair comparison.
@@ -176,6 +180,7 @@ avoid this by copying tiles into a small separate buffer or by padding the rows 
 - **The compiler matters.** With `-O2`, clang uses SIMD for `kij`/`ikj` but not for the others. A
   different compiler or flags (for example MSVC on Windows) may give different absolute numbers. The
   ranking should stay the same.
-- **One machine so far.** The Intel i7 has a 4× smaller L1 and an 8× smaller L2 per core, and 64-byte
-  lines. We expect the cache effects to show up at smaller `n` there and tiling to help more. The best
-  tile size on Intel should be smaller because of the 32 KB L1: the formula gives `T ≤ 36`.
+- **Compared with Intel.** Before running on Intel we expected the cache effects to show up at smaller
+  `n` there, because of its smaller caches and 64-byte lines. This was right: the `jki`/`kji` jump came
+  at `n = 128` instead of 256. The best tile on Intel was T = 16 (formula for its 48 KB L1: `T ≤ 45`).
+  See ANALYSIS_WINDOWS.md for the full comparison.

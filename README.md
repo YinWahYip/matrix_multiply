@@ -9,7 +9,8 @@ the code uses the CPU cache**.
 - **Project 2 – Tiling:** split the matrices into small `T x T` tiles and multiply tile by tile.
   This tests **temporal locality**: can we reuse data while it is still in the cache?
 
-The results and our discussion are in **[ANALYSIS.md](ANALYSIS.md)**.
+The results and our discussion are in **[ANALYSIS.md](ANALYSIS.md)** (Apple M5) and
+**[ANALYSIS_WINDOWS.md](ANALYSIS_WINDOWS.md)** (Intel Core i7-13620H, plus a comparison of the two).
 
 ## Files
 
@@ -19,8 +20,9 @@ The results and our discussion are in **[ANALYSIS.md](ANALYSIS.md)**.
 | `Makefile` | Build and run shortcuts for macOS / Linux |
 | `plot.py` | Reads the CSV results, makes the graphs and prints a table |
 | `results/mac/` | Our results from the Apple M5 MacBook (CSV files and graphs) |
-| `results/windows/` | Put the Intel Core i7 results here |
-| `ANALYSIS.md` | What we found |
+| `results/windows/` | Our results from the Intel Core i7 Windows laptop |
+| `ANALYSIS.md` | What we found on the Apple M5 |
+| `ANALYSIS_WINDOWS.md` | What we found on the Intel i7, and the comparison |
 
 ## How the code works
 
@@ -160,6 +162,18 @@ matmul.exe tile > results\windows\tile.csv
 
 Nothing prints while this runs because the output goes into the files. Keep the laptop plugged in
 and set the Windows power mode to "Best performance".
+
+**Newer Intel chips (12th gen and later)** have fast P-cores and slow E-cores. Windows may move the
+program to a slow E-core in the middle of a run. To keep it on the P-cores, start it like this instead
+(`FFF` = logical CPUs 0–11, which are the P-cores on a chip with 6 P-cores; this is what we used):
+
+```bat
+start "" /b /wait /high /affinity FFF matmul.exe perm > results\windows\perm.csv
+```
+
+```bat
+start "" /b /wait /high /affinity FFF matmul.exe tile > results\windows\tile.csv
+```
 
 4. **Make the graphs**
 

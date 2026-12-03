@@ -27,7 +27,8 @@ We report **cycles per inner loop iteration** = time per iteration × 4.9 GHz, l
 analysis. Lower is better.
 
 The laptop was plugged in during the run (the battery status in our log says "on AC power"), and the
-Windows power mode was set to "Best performance".
+Windows power mode was set to "Best performance". (Our log only recorded the power *plan*, which shows
+"Balanced". On Windows 11 the power mode is a separate setting, so the log does not show it.)
 The whole run took about 2.5 minutes.
 
 ---
