@@ -1,0 +1,292 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{url}
+
+\lstset{basicstyle=\footnotesize\ttfamily, frame=single, columns=fullflexible, keepspaces=true}
+
+\begin{document}
+
+\title{How Loop Order Affects Matrix Multiplication: Measuring Spatial Locality on Intel Core i7 and Apple M5}
+
+\author{
+\IEEEauthorblockN{Yin Wah Yip}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Rice University}\\
+Houston, TX, USA \\
+yy168@rice.edu}
+\and
+\IEEEauthorblockN{Daniel Michel}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Rice University}\\
+Houston, TX, USA \\
+dam20@rice.edu}
+\and
+\IEEEauthorblockN{Febri Kazazi}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Rice University}\\
+Houston, TX, USA \\
+fk27@rice.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Matrix multiplication always does the same $n^3$ multiply-adds, no matter in which order the three loops $i$, $j$ and $k$ are nested. But the loop order decides how the program walks through memory, and that has a big effect on how well the CPU cache is used. In this project we implemented all six loop orders ($ijk$, $jik$, $kij$, $ikj$, $jki$, $kji$) in C and measured them for matrix sizes from $n = 64$ to $n = 1024$ on two very different machines: an Intel Core i7-13620H laptop (Windows) and an Apple M5 MacBook. On both machines the six orders split into the three groups predicted in lecture. At $n = 1024$ the best order ($kij$) was about 38 times faster than the worst ($kji$) on the M5 and about 18 times faster on the i7. We also found that the slowdowns do not happen where the matrices outgrow the cache size, as we expected in our project plan. They happen where the matrix size is a power of two, because then a whole column lands in the same few cache sets. A small extra test with $n = 1000$ instead of $n = 1024$ made the worst loop order 13 times faster on the M5.
+\end{abstract}
+
+\section{Introduction}
+A big problem in modern computers is the so called memory wall: the CPU can do arithmetic much faster than it can get data from main memory (DRAM) \cite{b2}. To hide this gap, CPUs have several levels of small and fast caches (L1, L2, L3) \cite{b1}. The cache works automatically and the programmer cannot see it, but a program is only fast if its memory accesses fit the way the cache works. The two important ideas here are \textit{spatial locality} (using data that is close to data we just used) and \textit{temporal locality} (using the same data again soon) \cite{b2}.
+
+Matrix multiplication ($C = A \times B$) is a good example to see this in practice. In C, two-dimensional arrays are stored row by row (row-major order) \cite{b1}. Walking along a row goes through memory one element after the other (stride 1). Walking down a column jumps a full row of $n$ elements every step. The three loops of matrix multiplication can be nested in six different orders. All six give the same result and do the same amount of math, but they walk through the three matrices in different directions. Changing loop order to get better locality is also a classic compiler optimization (loop interchange) \cite{b8}. In this project we do it by hand to see the effect directly.
+
+This report is about the first of our two projects: the loop orders, which test \textbf{spatial locality}. Our second project (a separate report) uses tiling to improve temporal locality. In our midterm project plan we said we would:
+\begin{itemize}
+    \item implement all six loop orders in C,
+    \item benchmark them for eight sizes, $n = 64, 128, 192, 256$, $384, 512, 768$ and $1024$,
+    \item run everything on an Intel Core i7 and on an Apple M5,
+    \item and report the time and the clock cycles per inner loop iteration.
+\end{itemize}
+We did all of this. We also added one extra matrix size, $n = 1000$, after our first results showed that powers of two behave strangely. The hardware cache-miss counters that we mentioned in the plan were not collected (see Section~\ref{sec:limits}).
+
+\section{Background}
+
+\subsection{How a cache finds data}
+Memory is moved into the cache in fixed blocks called \textit{cache lines}. The Intel i7 uses 64-byte lines (8 doubles) and the Apple M5 uses 128-byte lines (16 doubles). In a set-associative cache the address is split into three parts: the \textit{tag}, the \textit{set index} and the \textit{block offset} \cite{b1}, \cite{b5}. The set index decides in which set a line has to go, and every set only has a few slots (the \textit{ways}, or associativity $A$). The total size is $C = B \times S \times A$, with $B$ the line size and $S$ the number of sets \cite{b5}.
+
+This detail becomes important later. If many addresses have the same set index bits, they all fight for the same few ways, even when the rest of the cache is empty. These are called \textit{conflict misses} \cite{b2}.
+
+\subsection{Misses per inner loop iteration}
+Following the lecture slides \cite{b5} and CS:APP \cite{b1}, we count how many cache misses each matrix causes in one iteration of the innermost loop, assuming the matrix is too big for the cache. With 32-byte lines (4 doubles, as in the slides), a walk along a row misses once every 4 elements (0.25 misses per iteration) and a walk down a column misses every time (1.0). An element that stays the same in the inner loop is kept in a register and causes no misses. This gives three groups:
+
+\begin{table}[htbp]
+\caption{Expected misses per inner loop iteration \cite{b5}}
+\begin{center}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Orders & Inner loop & A & B & C & Total \\
+\midrule
+$kij$, $ikj$ & $j$ & 0.0 & 0.25 & 0.25 & \textbf{0.5} \\
+$ijk$, $jik$ & $k$ & 0.25 & 1.0 & 0.0 & \textbf{1.25} \\
+$jki$, $kji$ & $i$ & 1.0 & 0.0 & 1.0 & \textbf{2.0} \\
+\bottomrule
+\end{tabular}
+\label{tab:theory}
+\end{center}
+\end{table}
+
+So the model says $kij$/$ikj$ should be the fastest, $ijk$/$jik$ in the middle and $jki$/$kji$ the slowest. With 64-byte lines (Intel) a row walk misses only 1 in 8, and with 128-byte lines (M5) only 1 in 16, while a column walk still misses every time. So the gap between the groups should be even bigger on real hardware. The slides show this ranking on an older Core i7 from CS:APP \cite{b1}, where the cycles per iteration also go up when $n$ grows past what the caches can hold.
+
+Note that this model only counts misses caused by the matrix not fitting. It does not include conflict misses, the hardware prefetcher, or the fact that a miss to L2 is much cheaper than a miss to DRAM.
+
+\section{Experimental Setup}
+
+\subsection{Hardware}
+Table~\ref{tab:hw} lists the two machines. The i7-13620H has 6 fast performance cores (P-cores) and 4 slower efficiency cores (E-cores) with smaller caches. We only used the P-cores (see below). The i7 cache details are from Windows and Intel's documentation \cite{b7}. The M5 cache sizes come from \texttt{sysctl} on the Mac. Apple does not publish the M5 clock speed or its cache associativity.
+
+\begin{table}[htbp]
+\caption{Test machines (one performance core)}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Intel i7-13620H & Apple M5 \\
+\midrule
+L1 data cache & 48 KB, 12-way & 128 KB \\
+L2 cache & 1.25 MB, 10-way & 16 MB (shared) \\
+L3 cache & 24 MB (shared) & system cache \\
+Cache line & 64 B & 128 B \\
+Clock used & 4.9 GHz (max turbo) & $\sim$4.4 GHz (measured) \\
+OS & Windows & macOS \\
+Compiler & gcc 16.2, \texttt{-O2} & Apple clang 21, \texttt{-O2} \\
+\bottomrule
+\end{tabular}
+\label{tab:hw}
+\end{center}
+\end{table}
+
+\subsection{Code}
+All code is in one C file, \texttt{matmul.c}. A matrix is one flat array of doubles in row-major order, so element $(i,j)$ is at index \texttt{i*n + j}. The arrays are allocated aligned to 128 bytes, so each matrix starts at the beginning of a cache line on both machines. The six loop orders are written exactly like in the lecture slides \cite{b5}. For example, the best and the worst order:
+
+\begin{lstlisting}
+/* kij: inner loop walks rows of B and C */
+for (k = 0; k < n; k++)
+  for (i = 0; i < n; i++) {
+    r = a[i*n + k];
+    for (j = 0; j < n; j++)
+      c[i*n + j] += r * b[k*n + j];
+  }
+
+/* kji: inner loop walks columns of A and C */
+for (k = 0; k < n; k++)
+  for (j = 0; j < n; j++) {
+    r = b[k*n + j];
+    for (i = 0; i < n; i++)
+      c[i*n + j] += a[i*n + k] * r;
+  }
+\end{lstlisting}
+
+Before timing anything, the program checks that every loop order gives the same result as a plain textbook implementation, for several sizes ($n = 1, 7, 64, 100, 129$). All tests passed on both machines.
+
+\subsection{Timing method}
+Small matrices finish too fast to time, so we repeat one multiplication until at least 0.2 seconds have passed and divide by the number of repeats. We do this three times and keep the fastest result, which is the run least disturbed by other programs. The time is measured with the C11 function \texttt{timespec\_get}, which works on both macOS and Windows.
+
+The slides measure \textit{cycles per inner loop iteration}, so we do the same:
+\begin{equation}
+\text{cycles/iter} = \frac{\text{time}}{n^3} \times f_{\text{clock}}
+\end{equation}
+For the i7 we used its max turbo frequency of 4.9 GHz from Intel. For the M5 there is no official number, so we measured it: we timed a loop of additions where each addition has to wait for the one before. Each addition takes one cycle, so the number of additions per second is the clock speed. This gave about 4.4 GHz.
+
+On Windows, we started the benchmark with \texttt{start /high /affinity FFF}, which keeps it on logical CPUs 0--11 (the P-cores). Otherwise Windows could move it to a slow E-core in the middle of a run. Both laptops were plugged in. The complete run (both projects) took only a few minutes on each machine.
+
+\section{Results}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/loop_cycles.pdf}}
+\caption{Cycles per inner loop iteration for the six loop orders. Green = $kij$/$ikj$, orange = $ijk$/$jik$, red = $jki$/$kji$. Lower is better.}
+\label{fig:cycles}
+\end{figure}
+
+Fig.~\ref{fig:cycles} shows our main result and Table~\ref{tab:results} gives the numbers for one order of each group. The other order in each pair was always within a few percent, except at very small $n$ on the M5.
+
+\begin{table}[htbp]
+\caption{Cycles per inner loop iteration}
+\begin{center}
+\begin{tabular}{@{}r|ccc|ccc@{}}
+\toprule
+ & \multicolumn{3}{c|}{Apple M5} & \multicolumn{3}{c}{Intel i7} \\
+$n$ & $kij$ & $ijk$ & $kji$ & $kij$ & $ijk$ & $kji$ \\
+\midrule
+64   & 0.40 & 1.43 & 1.24  & 1.23 & 1.21  & 2.34 \\
+128  & 0.44 & 2.09 & 2.07  & 1.34 & 2.15  & 9.13 \\
+192  & 0.55 & 2.18 & 2.60  & 1.29 & 2.16  & 7.49 \\
+256  & 0.55 & 2.64 & 12.60 & 1.30 & 2.19  & 9.99 \\
+384  & 0.56 & 3.05 & 11.07 & 1.30 & 2.21  & 8.83 \\
+512  & 0.55 & 4.59 & 17.53 & 1.32 & 10.12 & 21.06 \\
+768  & 0.56 & 4.24 & 14.55 & 1.33 & 7.09  & 15.48 \\
+1024 & 0.57 & 5.04 & 21.60 & 1.35 & 10.44 & 24.50 \\
+\bottomrule
+\end{tabular}
+\label{tab:results}
+\end{center}
+\end{table}
+
+\subsection{The three groups show up on both machines}
+The ranking is exactly the one from Table~\ref{tab:theory}: $kij$/$ikj$ are the fastest, $ijk$/$jik$ are in the middle and $jki$/$kji$ are the slowest. The two orders that share the same inner loop behave almost the same, so it really is the innermost loop that matters. The differences are large. At $n = 1024$, $kji$ took 5.27 s on the M5 and $kij$ only 0.14 s, about \textbf{38 times faster} for the same math. On the i7 it was 5.37 s against 0.30 s, about \textbf{18 times faster}.
+
+\subsection{The good orders stay flat}
+$kij$ and $ikj$ stay at the same speed for every $n$: about 0.5 cycles on the M5 and 1.3 cycles on the i7. This is true even at $n = 1024$, where the three matrices together are 24 MB and do not fit in the M5's 16 MB L2 or easily in the i7's 24 MB L3. These orders read memory in order, so every cache line that is loaded is fully used, and the hardware prefetcher can see the pattern and load the next lines before they are needed \cite{b6}.
+
+The M5 is faster here because clang turned the $kij$ inner loop into SIMD (vector) instructions. We checked the assembly: it uses \texttt{fmla.2d}, which does two multiply-adds in one instruction. This is why the M5 can do less than one cycle per iteration. gcc with \texttt{-O2} on Windows did not use SIMD anywhere (its assembly only has the scalar \texttt{mulsd} and \texttt{addsd}). The $ijk$ loop adds everything into one variable \texttt{sum}, so each addition has to wait for the one before, and it cannot be vectorized this way on either machine.
+
+\subsection{Small matrices}
+At $n = 64$ the three matrices are $3 \times 64^2 \times 8 = 96$ KB. This fits in the M5's L1 and in the i7's L2, so there are few expensive misses and all orders are fairly close (1.2 to 2.4 cycles on the i7). On the M5, $jki$ was slower than $kji$ at $n = 64$ and $128$ (3.99 vs 1.24 cycles at $n = 64$), even though they are in the same group. We do not have a good explanation for this. These runs only take microseconds, so small effects matter a lot.
+
+\subsection{Where the jumps happen}
+In our project plan we expected the slow orders to get slower when the matrices grow past the L1, L2 and L3 sizes. This is \textit{not} what we saw:
+\begin{itemize}
+    \item On the M5, $jki$/$kji$ jump from 2.6 to 12.6 cycles between $n = 192$ and $n = 256$. But at $n = 256$ the matrices are only 1.5 MB, which fits easily in the 16 MB L2.
+    \item On the i7, $jki$/$kji$ jump at $n = 128$ (2.3 to 9.1 cycles), where everything still fits in L2. Nothing special happens at $n = 256$, where the matrices first stop fitting in the 1.25 MB L2.
+    \item On the i7, $ijk$/$jik$ stay at about 2.2 cycles up to $n = 384$ and then jump to 10.1 at $n = 512$, even though 6 MB fits in the 24 MB L3.
+    \item On both machines, $n = 768$ is \textit{faster} than $n = 512$ for the slow orders, even though the matrices are more than twice as big.
+\end{itemize}
+The cache size alone cannot explain this. What the jumps have in common is that they happen at powers of two (128, 256, 512, 1024), and that 768 is less of a power of two than 512.
+
+\subsection{Powers of two: the n = 1000 test}
+To test this idea, we added a run at $n = 1000$, which is almost the same size as 1024 but not a power of two. Fig.~\ref{fig:pow2} shows the result.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/loop_1000_vs_1024.pdf}}
+\caption{The same loop orders at $n = 1000$ and $n = 1024$. The matrices are almost the same size, but the results are very different.}
+\label{fig:pow2}
+\end{figure}
+
+On the M5 the difference is huge: $kji$ needs 1.66 cycles at $n = 1000$ but 22.38 at $n = 1024$, so it is \textbf{13 times slower} just because of 24 extra rows. $ijk$ goes from 3.16 to 5.07. On the i7, $ijk$ goes from 2.42 to 10.45 cycles (4.3 times slower). $kij$ does not change on either machine, which makes sense because it never walks down a column.
+
+\section{Discussion}
+
+\subsection{Why powers of two are bad}
+When a loop walks down a column, every step jumps $n \times 8$ bytes. For $n = 1024$ that is 8192 bytes $= 2^{13}$. Adding a power of two to an address does not change its low bits, and the set index is taken from these lower-middle bits. So all elements of the column get the \textit{same set index} and compete for the same few ways, while the other sets of the cache stay empty. For $n = 1000$ the step is 8000 bytes, which is not a power of two, so the column spreads over many sets.
+
+For the i7 we know the cache details, so we can count this. Its L1 has $48\,\text{KB} / (12 \times 64\,\text{B}) = 64$ sets. One step down a column is $n/8$ cache lines. At $n = 512$ that is exactly 64 lines, so \textit{every} element of a column goes into the same set, and L1 can hold only 12 of the 512 lines of a column (one set times 12 ways). At $n = 1000$ the step is 125 lines, which shares no factor with 64, so the column uses all 64 sets and up to 768 lines fit. Table~\ref{tab:sets} does the same for the L2 (2048 sets, 10-way).
+
+\begin{table}[htbp]
+\caption{Intel i7: how many lines of one column fit in the sets it can use}
+\begin{center}
+\begin{tabular}{@{}rcccc@{}}
+\toprule
+$n$ & lines per column & L1 holds & L2 holds & $ijk$ cycles \\
+\midrule
+128  & 128  & 48  & 1280  & 2.15 \\
+256  & 256  & 24  & 640   & 2.19 \\
+384  & 384  & 48  & 1280  & 2.21 \\
+512  & 512  & 12  & \textbf{320} & \textbf{10.12} \\
+768  & 768  & 24  & \textbf{640} & \textbf{7.09} \\
+1000 & 1000 & 768 & 20480 & 2.42 \\
+1024 & 1024 & 12  & \textbf{160} & \textbf{10.44} \\
+\bottomrule
+\end{tabular}
+\label{tab:sets}
+\end{center}
+\end{table}
+
+$ijk$ walks down a column of $B$, and the next iteration of $j$ needs the neighbouring elements, which are in the same cache lines. So it stays fast as long as one column of lines can stay in the cache. A column never fits in L1 here, but it fits in L2 up to $n = 384$, and $ijk$ stays at about 2.2 cycles. At $n = 512$, 768 and 1024 the column no longer fits in the L2 sets it can use, and exactly there $ijk$ becomes slow. At $n = 1000$ it fits again and $ijk$ is fast again. At $n = 768$ the column is only a little too big (768 lines vs 640), which may be why it is less slow than 512. The L2 uses physical addresses, which we cannot see from a program, so the L2 numbers are approximate. The L1 numbers are exact.
+
+The same idea explains the $jki$/$kji$ jump at $n = 128$ on the i7. These orders need two columns (of $A$ and $C$) to stay in cache. At $n = 64$ the L1 can hold 96 of the 128 needed lines, at $n = 128$ only 48 of 256. After that almost every access goes to L2. For the M5 we do not know the number of ways, so we cannot do the same counting, but the $n = 1000$ test shows that the effect is even stronger there.
+
+\subsection{Theory vs.\ measurement}
+The model predicts misses in the ratio 0.5 : 1.25 : 2.0, or 1 : 2.5 : 4. At $n = 1024$ we measured about 1 : 9 : 38 on the M5 and 1 : 8 : 18 on the i7. The order is right, but the spread is much bigger. We think this has four reasons:
+\begin{itemize}
+    \item \textbf{Not all misses cost the same.} A miss that hits in L2 costs around ten cycles, one that goes to DRAM costs hundreds \cite{b2}. The column walks miss much further down the hierarchy.
+    \item \textbf{The prefetcher} helps row walks a lot and column walks almost not at all \cite{b6}.
+    \item \textbf{Conflict misses} make the column walks worse than the model assumes, especially at powers of two.
+    \item \textbf{SIMD} makes the good loop on the M5 twice as fast again.
+\end{itemize}
+Also, the bigger 128-byte lines of the M5 help the row walks (1 miss per 16 elements instead of per 8), but they do not help the column walks. This is one reason why the best/worst gap is bigger on the M5 (38×) than on the i7 (18×), together with SIMD. We cannot tell from our data how much comes from each.
+
+\subsection{Comparing the two machines}
+In seconds, the M5 was about twice as fast for $kij$ (0.14 s vs 0.30 s at $n = 1024$) and for $ijk$ (1.23 s vs 2.29 s). For the worst order $kji$ both machines were equally slow (5.27 s vs 5.37 s). When almost every access misses, both CPUs mostly wait for memory, and the faster core does not help. As expected from its smaller caches, the cache problems also start at smaller $n$ on the i7: the $jki$/$kji$ jump comes at 128 instead of 256.
+
+One result that we cannot explain is $kji$ on the i7 at $n = 1000$. On the M5 it became 13 times faster than at 1024, but on the i7 it stayed slow (20.98 vs 23.46 cycles). By our counting, the two columns should fit in the i7's L2 at $n = 1000$. One idea we did not test is the TLB, the small table that remembers where each memory page is. Walking down a column touches a new 4 KB page at every step on Windows, so about 2000 pages per column walk. The Mac uses bigger 16 KB pages. Checking this would need hardware counters.
+
+\section{Limitations}
+\label{sec:limits}
+\begin{itemize}
+    \item \textbf{No hardware miss counts.} We planned to collect L1 and last-level cache misses with \texttt{perf} and Instruments, but we only measured time. Our explanations fit the timings well, especially the $n = 1000$ test, but we did not count misses directly.
+    \item \textbf{The clock speeds are estimates.} If the i7 ran at 4.7 GHz instead of 4.9 GHz, all its cycle numbers would be about 4\% lower. Times in seconds are not affected.
+    \item \textbf{Different compilers.} clang used SIMD on the Mac and gcc did not on Windows. So part of the difference between the machines comes from the compiler, not the hardware.
+    \item \textbf{Noise.} The same test gave up to about 15\% different results in two separate runs on the i7. Small differences should not be trusted.
+    \item \textbf{One laptop per platform}, and each benchmark was run once (the program keeps the best of three timings).
+\end{itemize}
+
+\section{Conclusion}
+Changing only the order of three loops changed the speed of matrix multiplication by up to 38 times on the Apple M5 and 18 times on the Intel i7. The six orders split into the three groups from lecture on both machines, with $kij$/$ikj$ the best because their inner loop walks along rows. The most interesting thing we learned is that the cache size alone does not decide when performance drops. Matrix sizes that are powers of two made all column walks much slower, because the column elements all fall into the same cache sets. Using $n = 1000$ instead of 1024 made the worst loop order 13 times faster on the M5. So for good cache performance, the access pattern has to fit not only in the cache but also in its sets.
+
+\section*{Code and Data}
+All code, raw results (CSV), graphs and instructions for macOS and Windows are on GitHub: \url{https://github.com/YinWahYip/matrix_multiply}
+
+\section*{Use of AI Tools}
+We used Claude Code (an AI coding assistant from Anthropic, with the Claude Opus 5.5 model) in this project. We did not use any other AI tools.
+\begin{itemize}
+    \item \textbf{Code:} the AI generated \texttt{matmul.c} (the loop orders from the lecture slides, the timing code and the correctness test), the plotting script and the build and run instructions for macOS and Windows in the README. We checked the loops against the slides and relied on the correctness test.
+    \item \textbf{Running the tests:} on the Mac, the AI ran the build, tests and benchmarks. On Windows, Claude Code wrote small batch scripts that we ran on the laptop to build, test and benchmark the code.
+    \item \textbf{Analysis:} the AI wrote a first draft of the analysis for each machine. It also suggested the extra $n = 1000$ test to check the power-of-two explanation, and it cross-checked the Windows analysis against the raw CSV files.
+    \item \textbf{Report:} the AI wrote a first draft of this report from our analyses and our midterm plan.
+\end{itemize}
+Everything (code, numbers, explanations and text) was checked and edited by us. Our experience was mostly positive. The AI made it much faster to get from the plan to working code and results on two operating systems. It also warned us about practical problems, for example that PowerShell saves redirected output as UTF-16, which would have broken our CSV files. On the other hand, we had to check its explanations carefully. Some numbers it needs are guesses (like the M5 clock speed), and some of our results (like $kji$ at $n = 1000$ on Intel) it could not explain either. We think the AI was most useful when we treated its explanations as ideas to test, not as answers.
+
+\begin{thebibliography}{00}
+\bibitem{b1} R. E. Bryant and D. R. O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed. Boston, MA: Pearson, 2016.
+\bibitem{b2} J. L. Hennessy and D. A. Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed. Cambridge, MA: Morgan Kaufmann, 2017.
+\bibitem{b5} ``Tiling Matrix Multiply,'' lecture slides, COMP/ELEC 425/554, Rice University, Fall 2025.
+\bibitem{b6} U. Drepper, ``What every programmer should know about memory,'' Red Hat, Inc., Tech. Rep., Nov. 2007.
+\bibitem{b7} Intel Corporation, \textit{Intel 64 and IA-32 Architectures Optimization Reference Manual}, 2023.
+\bibitem{b8} M. E. Wolf and M. S. Lam, ``A data locality optimizing algorithm,'' in \textit{Proc. ACM SIGPLAN Conf. Programming Language Design and Implementation (PLDI)}, 1991, pp. 30--44.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,272 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{url}
+
+\lstset{basicstyle=\footnotesize\ttfamily, frame=single, columns=fullflexible, keepspaces=true}
+
+\begin{document}
+
+\title{Cache Tiling for Matrix Multiplication: Measuring Temporal Locality and Tile Sizes on Intel Core i7 and Apple M5}
+
+\author{
+\IEEEauthorblockN{Yin Wah Yip}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Rice University}\\
+Houston, TX, USA \\
+yy168@rice.edu}
+\and
+\IEEEauthorblockN{Daniel Michel}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Rice University}\\
+Houston, TX, USA \\
+dam20@rice.edu}
+\and
+\IEEEauthorblockN{Febri Kazazi}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Rice University}\\
+Houston, TX, USA \\
+fk27@rice.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+When matrices get bigger than the cache, a simple matrix multiplication keeps loading the same data from memory again and again. Tiling (or blocking) splits the matrices into small $T \times T$ tiles and multiplies them tile by tile, so that data can be reused while it is still in the cache. In this project we implemented the six-loop tiled matrix multiplication from lecture in C and measured it for tile sizes $T = 8$ to $256$ and matrix sizes $n = 512$, $1000$ and $1024$, on an Intel Core i7-13620H laptop (Windows) and an Apple M5 MacBook. Tiling made the $ijk$ loop order 3.3 times faster on the M5 and 5.7 times faster on the i7 at $n = 1024$. But it never beat the best untiled loop order ($kij$). The best tiles were much smaller than the usual rule ``three tiles must fit in the cache'' predicts: $T = 8$ on the M5 and $T = 16$ on the i7. We show that this is caused by conflict misses when $n$ is a power of two. At $n = 1000$ the best tile sizes were larger and closer to the rule.
+\end{abstract}
+
+\section{Introduction}
+Modern CPUs are much faster than main memory, and they depend on small caches to keep up \cite{b2}. A program is fast when it reuses data that is already in the cache. Using the same data again soon is called \textit{temporal locality} \cite{b1}.
+
+Matrix multiplication ($C = A \times B$) does $n^3$ multiply-adds on only $3n^2$ numbers, so in theory every number is used $n$ times. But in a simple implementation these uses are far apart in time. For example, in the $ijk$ loop order one full column of $B$ is read for every element of $C$. When the matrices are bigger than the cache, the data is thrown out before it is used again and has to be loaded from memory once more.
+
+Tiling fixes this by changing the order of the work, not the work itself. The matrices are split into small $T \times T$ tiles, and the program multiplies one tile of $A$ with one tile of $B$ at a time \cite{b3}. If the tiles are small enough to stay in the cache, each loaded number is reused $T$ times before it is thrown out.
+
+This report is about the second of our two projects. Our first project (a separate report) looked at the six loop orders and spatial locality. In our midterm project plan we said we would:
+\begin{itemize}
+    \item implement the six-loop tiled algorithm in C, with a variable tile size $T$,
+    \item fix the matrix size at $n = 512$ and $n = 1024$ and test $T = 8, 16, 32, 64, 128, 256$,
+    \item compare tiling with the best ($kij$) and worst ($kji$) untiled loop orders,
+    \item and run everything on an Intel Core i7 and an Apple M5.
+\end{itemize}
+We did all of this, and we also added untiled $ijk$ (the same loop order that is used inside the tiles) and an extra matrix size $n = 1000$ to test the effect of powers of two.
+
+\section{Background}
+
+\subsection{The tiled algorithm}
+The tiled algorithm has six loops \cite{b5}. The three outer loops pick one tile of $C$ and walk over the matching tiles of $A$ and $B$. The three inner loops do a small $T \times T$ matrix multiplication on these tiles. Our code follows the lecture slides \cite{b5}, using the $ijk$ order both outside and inside the tiles:
+
+\begin{lstlisting}
+for (i = 0; i < n; i += T)
+ for (j = 0; j < n; j += T)
+  for (k = 0; k < n; k += T)
+   /* T x T mini matrix multiplication */
+   for (i1 = i; i1 < MIN(i+T, n); i1++)
+    for (j1 = j; j1 < MIN(j+T, n); j1++)
+     for (k1 = k; k1 < MIN(k+T, n); k1++)
+      c[i1*n+j1] += a[i1*n+k1] * b[k1*n+j1];
+\end{lstlisting}
+
+\texttt{MIN} makes it work when $n$ is not a multiple of $T$, for example $n = 1000$ with $T = 64$. The tiled code does exactly the same multiply-adds as the untiled code, only in a different order.
+
+\subsection{How big should a tile be?}
+During one mini multiplication the program uses one tile each of $A$, $B$ and $C$. If all three stay in the cache, every number is loaded once and then reused from the cache. This gives the usual rule from our project plan \cite{b3}:
+\begin{equation}
+3 \times T^2 \times 8\ \text{bytes} \le C_{\text{cache}}
+\label{eq:tile}
+\end{equation}
+So the largest $T$ that still fits is $T_{\max} = \sqrt{C_{\text{cache}} / 24}$. Bigger tiles mean fewer tiles and less loop overhead, so the rule suggests choosing $T$ close to $T_{\max}$ for the cache level we want to target. Table~\ref{tab:tmax} shows $T_{\max}$ for our two machines.
+
+\begin{table}[htbp]
+\caption{Largest tile that fits by size, from Eq.~(\ref{eq:tile})}
+\begin{center}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Cache & Intel i7-13620H & Apple M5 \\
+\midrule
+L1 & 48 KB $\rightarrow T \le 45$ & 128 KB $\rightarrow T \le 73$ \\
+L2 & 1.25 MB $\rightarrow T \le 233$ & 16 MB $\rightarrow T \le 836$ \\
+L3 & 24 MB $\rightarrow T \le 1024$ & -- \\
+\bottomrule
+\end{tabular}
+\label{tab:tmax}
+\end{center}
+\end{table}
+
+From this we expected the best tile to be around $T = 32$ to $64$ on both machines, so that three tiles fit in L1.
+
+\subsection{Sets and conflict misses}
+Eq.~(\ref{eq:tile}) treats the cache like one big box where any data can go anywhere. Real caches are \textit{set-associative}: the address of a cache line decides in which \textit{set} it has to go, and each set only has a few slots (\textit{ways}) \cite{b1}, \cite{b5}. A $T \times T$ tile is not one block of memory. It is $T$ short pieces, one in each of $T$ rows, and the rows are $n \times 8$ bytes apart. When $n$ is a power of two, this distance is also a power of two, so the rows of a tile can all land in the same few sets and push each other out. These are \textit{conflict misses}. Lam, Rothberg and Wolf already showed in 1991 that these ``self-interference'' misses make tiled code very sensitive to the matrix size and the tile size \cite{b3}.
+
+\section{Experimental Setup}
+
+\subsection{Hardware and software}
+We used the same two laptops as in our first project (Table~\ref{tab:hw}). The i7 has 6 fast P-cores and 4 slower E-cores. To keep the benchmark on the P-cores we started it with \texttt{start /high /affinity FFF} on Windows. The i7 cache details are from Windows and Intel's documentation \cite{b7}, and the M5 sizes from \texttt{sysctl}. Apple does not publish the M5's clock speed or cache associativity.
+
+\begin{table}[htbp]
+\caption{Test machines (one performance core)}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Intel i7-13620H & Apple M5 \\
+\midrule
+L1 data cache & 48 KB, 12-way & 128 KB \\
+L2 cache & 1.25 MB, 10-way & 16 MB (shared) \\
+L3 cache & 24 MB (shared) & system cache \\
+Cache line & 64 B & 128 B \\
+Clock used & 4.9 GHz (max turbo) & $\sim$4.4 GHz (measured) \\
+Compiler & gcc 16.2, \texttt{-O2} & Apple clang 21, \texttt{-O2} \\
+\bottomrule
+\end{tabular}
+\label{tab:hw}
+\end{center}
+\end{table}
+
+\subsection{What we measured}
+For each matrix size $n = 512$, $1000$ and $1024$ we ran:
+\begin{itemize}
+    \item the tiled code with $T = 8, 16, 32, 64, 128, 256$,
+    \item untiled $ijk$: the same loop order as inside the tiles, so it shows exactly what tiling adds,
+    \item untiled $kij$ (the best order from our first project) and $kji$ (the worst).
+\end{itemize}
+The matrices are filled with random numbers and stored as one flat row-major array, aligned to 128 bytes. Before timing, a correctness test checks the tiled code against a plain textbook implementation, also with tile sizes that do not divide $n$ (for example $T = 50$ with $n = 129$). All tests passed on both machines.
+
+\subsection{Timing}
+Each multiplication is repeated until at least 0.2 seconds have passed, and the time is divided by the number of repeats. This is done three times and we keep the fastest. Like in the lecture slides, we report \textit{cycles per inner loop iteration}: the time divided by $n^3$, multiplied by the clock speed. For the i7 we used Intel's max turbo of 4.9 GHz. For the M5 we measured about 4.4 GHz with a loop of additions that each depend on the one before (one cycle each).
+
+\section{Results}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/tile_sweep.pdf}}
+\caption{Tiled matrix multiplication for different tile sizes $T$. The dashed line is the untiled $kij$ order at $n = 1024$. Lower is better.}
+\label{fig:sweep}
+\end{figure}
+
+Fig.~\ref{fig:sweep} shows how the tile size changes the speed, and Table~\ref{tab:results} has all the numbers.
+
+\begin{table}[htbp]
+\caption{Cycles per inner loop iteration (best tile in bold)}
+\setlength{\tabcolsep}{4.5pt}
+\begin{center}
+\begin{tabular}{@{}l|ccc|ccc@{}}
+\toprule
+ & \multicolumn{3}{c|}{Apple M5} & \multicolumn{3}{c}{Intel i7} \\
+ & 512 & 1000 & 1024 & 512 & 1000 & 1024 \\
+\midrule
+untiled $kji$ & 17.51 & 1.66 & 22.38 & 20.95 & 20.98 & 23.46 \\
+untiled $ijk$ & 4.39 & 3.16 & 5.07 & 8.80 & 2.42 & 10.45 \\
+untiled $kij$ & 0.55 & 0.56 & 0.57 & 1.32 & 1.33 & 1.33 \\
+\midrule
+$T = 8$   & \textbf{1.32} & 1.54 & \textbf{1.53} & 2.17 & 2.05 & 2.09 \\
+$T = 16$  & \textbf{1.32} & 1.41 & 2.42 & \textbf{1.93} & 1.56 & \textbf{1.83} \\
+$T = 32$  & 2.27 & \textbf{1.34} & 5.17 & 2.55 & 1.38 & 2.39 \\
+$T = 64$  & 3.83 & 1.82 & 5.89 & 3.02 & \textbf{1.29} & 2.98 \\
+$T = 128$ & 3.83 & 2.19 & 5.81 & 3.23 & 1.87 & 3.19 \\
+$T = 256$ & 3.72 & 2.80 & 6.13 & 4.84 & 1.99 & 9.89 \\
+\bottomrule
+\end{tabular}
+\label{tab:results}
+\end{center}
+\end{table}
+
+\subsection{Tiling helps a lot}
+With a good tile size, tiling makes the $ijk$ loop order much faster (Fig.~\ref{fig:untiled}). At $n = 1024$ the best tile was \textbf{3.3 times faster} than untiled $ijk$ on the M5 (1.53 vs 5.07 cycles) and \textbf{5.7 times faster} on the i7 (1.83 vs 10.45). Compared to the worst untiled order $kji$, it was 15 and 13 times faster. At $n = 512$ the gain over $ijk$ was 3.3 times (M5) and 4.6 times (i7). So keeping small blocks in the cache and reusing them fixes most of the damage that the column walk of $ijk$ does.
+
+Tiling helped more on the i7 than on the M5. The i7 has much smaller caches (1.25 MB L2 vs 16 MB), so untiled $ijk$ suffers more there, and there is more to gain.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/tile_vs_untiled.pdf}}
+\caption{Best tiled version compared to three untiled loop orders at $n = 1024$.}
+\label{fig:untiled}
+\end{figure}
+
+\subsection{Tiling does not beat the best loop order}
+In our plan we wanted to see if tiling can make up for a bad loop order. It mostly can, but tiled code was never clearly faster than the untiled $kij$ order. On the M5, $kij$ was still \textbf{2.7 times faster} than the best tile at $n = 1024$ (0.57 vs 1.53 cycles). On the i7 the gap was only 1.4 times (1.33 vs 1.83), and at $n = 1000$ the best tile ($T = 64$, 1.29 cycles) and $kij$ (1.33) were equal within our measurement noise.
+
+There are two reasons. First, $kij$ walks along rows, so it already uses every loaded cache line fully, and the hardware prefetcher loads the next lines early \cite{b6}. It does not really need tiling at these sizes. Second, on the M5 clang turned the $kij$ inner loop into SIMD instructions that do two multiply-adds at once. The tiled code keeps the $ijk$ order inside the tiles, where the inner loop adds everything into one sum and walks down a column of $B$, so it cannot be vectorized like this. On Windows, gcc with \texttt{-O2} did not use SIMD for any loop, which is why the gap on the i7 is much smaller. A tiled version with the $kij$ order inside the tiles would probably beat untiled $kij$, but that was not part of our plan.
+
+\subsection{The best tiles are small}
+The best tile sizes were:
+\begin{itemize}
+    \item \textbf{M5:} $T = 8$ (or 16) for $n = 512$ and 1024, but $T = 32$ for $n = 1000$.
+    \item \textbf{i7:} $T = 16$ for $n = 512$ and 1024, but $T = 64$ for $n = 1000$.
+\end{itemize}
+This does not match Eq.~(\ref{eq:tile}). On the M5, $T = 32$ and $T = 64$ fit in L1 by size and every tile we tried fits in the 16 MB L2. Still, at $n = 1024$, $T = 32$ was more than three times slower than $T = 8$, and \textbf{every tile with $T \ge 32$ was slower than not tiling at all} (5.17 to 6.13 cycles vs 5.07 for untiled $ijk$). On the i7, $T = 32$ fits in L1 by size, but $T = 16$ was faster at $n = 512$ and 1024. The worst case was $T = 256$ at $n = 1024$ on the i7, at 9.89 cycles, almost as slow as untiled $ijk$.
+
+At $n = 1000$ the picture is different: the curves in Fig.~\ref{fig:sweep} are flat, larger tiles work well and the best tiles are much closer to what the rule predicts.
+
+\section{Discussion}
+
+\subsection{Why powers of two need small tiles}
+The difference between $n = 1000$ and $n = 1024$ is too big to be a size effect: the matrices differ by less than 5\%. The difference is that 1024 is a power of two. In the inner loop, the tiled code walks down a column of the $B$ tile, which touches $T$ different rows. These rows are $n \times 8$ bytes apart, and for $n = 1024$ that is $8192 = 2^{13}$ bytes. Adding a power of two does not change the low bits of the address that the cache uses to choose a set. So the rows of the tile all compete for the same sets.
+
+For the i7 we know the cache details and can count this. Its L1 has $48\,\text{KB}/(12 \times 64\,\text{B}) = 64$ sets of 12 ways. A row step at $n = 512$ is 64 lines and at $n = 1024$ it is 128 lines, both multiples of 64. So the $k$-th piece of every row of the tile goes into the same set, and \textbf{only 12 rows of a tile can be in L1 at the same time}, no matter how big the cache is. The L2 has 2048 sets of 10 ways. A step of 128 lines only reaches $2048/128 = 16$ different set positions, so at most $16 \times 10 = 160$ rows of a tile fit in L2 at $n = 1024$ (320 at $n = 512$). For $n = 1000$ the row step is 125 lines, which shares no factor with the number of sets, so the rows spread over the whole cache.
+
+This explains our i7 results well:
+\begin{itemize}
+    \item Tiles with more than 12 rows can never stay in L1 at $n = 512$ or 1024. So $T = 32$ and $T = 64$ get no benefit from the L1 even though Eq.~(\ref{eq:tile}) says they fit.
+    \item At $n = 1024$, $T = 256$ needs 256 rows of $B$ but only 160 fit in L2. The tile does not even stay in L2, and the time jumps from 3.19 cycles ($T = 128$) to 9.89. At $n = 512$, 320 rows fit and $T = 256$ is much less bad (4.84).
+    \item At $n = 1000$ there are no such limits, so the tile size can be chosen by Eq.~(\ref{eq:tile}). The best tile $T = 64$ is a bit bigger than the L1 limit of 45, but it fits in L2 easily.
+\end{itemize}
+We think $T = 16$ was a bit faster than $T = 8$ on the i7 even though 16 rows is more than 12 because with $T = 8$ the inner loop only runs 8 times, so the loop overhead is relatively large. We did not test this. The L2 uses physical addresses, which a program cannot see, so the L2 counts are approximate. The L1 counts are exact.
+
+For the M5 we do not know the number of ways or sets, so we cannot do the same counting. But the pattern is the same and even stronger: at $n = 1024$ only $T = 8$ really works, and at $n = 1000$ the best tile is four times bigger. In our first project the same effect made the untiled $kji$ order 13 times slower at $n = 1024$ than at $n = 1000$ on the M5.
+
+\subsection{What real libraries do}
+High performance libraries avoid this problem. Goto and van de Geijn describe how fast matrix multiplication copies (``packs'') each block into a small separate buffer, where it is stored without gaps, so the rows of a block cannot collide in the cache, and the TLB is used well \cite{b4}. Lam et al.\ also suggested copying, or choosing the tile size based on $n$ \cite{b3}. A simpler trick is padding: storing the matrix with a row length that is not a power of two (for example 1032 instead of 1024). We did not try these, because our goal was to measure the simple tiled algorithm from lecture, but our results show why they are needed.
+
+\subsection{Comparing the two machines}
+In seconds at $n = 1024$, the best tile took 0.37 s on the M5 and 0.40 s on the i7, so both were about equally fast. The untiled $ijk$ order was about twice as fast on the M5 (1.24 s vs 2.29 s), because its large L2 hides more misses. Tiling helped the i7 more because its caches are smaller. The best tile on the M5 at $n = 1024$ ($T = 8$) was smaller than on the i7 ($T = 16$), even though the M5 has a bigger L1. We do not have a clear explanation, because we do not know how the M5's caches are organized into sets. Since our tile sizes go up by a factor of two each step, the true best size on both machines could also be somewhere in between.
+
+\section{Limitations}
+\begin{itemize}
+    \item \textbf{No hardware miss counts.} Our plan said we would measure cache misses with \texttt{perf} and Instruments. We only measured time. The set counting above fits the timings, but we did not count misses directly.
+    \item \textbf{One tiled version.} We only tested tiling with the $ijk$ order inside the tiles, as in the lecture slides. Other inner orders, packing and padding could change the results a lot.
+    \item \textbf{Estimated clock speeds} (4.9 GHz and 4.4 GHz). Cycle numbers would change by a few percent if they are off. Times in seconds are not affected.
+    \item \textbf{Different compilers} on the two machines (clang with SIMD, gcc without).
+    \item \textbf{Noise.} Two runs of the same test on the i7 differed by up to about 15\%, so small differences (like $T = 32$ vs $T = 64$ at $n = 1000$) should not be trusted.
+\end{itemize}
+
+\section{Future Work}
+If we had more time, we would like to try these next steps:
+\begin{itemize}
+    \item \textbf{A different order inside the tiles.} Using the $kij$ order inside each tile would combine the good row walks (and SIMD) of $kij$ with the reuse of tiling. We expect this to beat untiled $kij$ for large $n$.
+    \item \textbf{Padding and packing.} Storing the matrices with a row length of, for example, 1032 instead of 1024, or copying each tile into a small buffer \cite{b4}, should remove the conflict misses. Then the best tile size at $n = 1024$ should move up to what it is at $n = 1000$.
+    \item \textbf{Finer tile sizes.} We only tried powers of two. Tile sizes like 24, 40 or 48 would show the best size more exactly, and would also avoid tile rows that line up with the cache sets.
+    \item \textbf{Hardware counters.} Counting L1 and L2 misses with Intel VTune or Linux \texttt{perf} would show directly whether our set counting is right.
+    \item \textbf{Rectangular tiles.} The three tiles do not have to be square, and different shapes for $A$, $B$ and $C$ tiles may fit the cache better \cite{b4}.
+\end{itemize}
+
+\section{Conclusion}
+Tiling worked: with a good tile size it made the $ijk$ loop order 3.3 times faster on the Apple M5 and 5.7 times faster on the Intel i7 at $n = 1024$. But it did not beat the simple $kij$ loop order, which already has good locality and, on the M5, uses SIMD. The most important thing we learned is that the common rule ``three tiles must fit in the cache'' is not enough. When $n$ is a power of two, the rows of a tile all fall into the same cache sets, and the tile has to be much smaller than the rule says ($T = 8$ or 16 instead of 32 to 64). With a tile that is too big, tiling can be even slower than not tiling. At $n = 1000$ this problem disappears and larger tiles work well. So a good tile has to fit not only the size of the cache, but also its sets.
+
+\section*{Code and Data}
+All code, raw results (CSV), graphs and instructions for macOS and Windows are on GitHub: \url{https://github.com/YinWahYip/matrix_multiply}
+
+\section*{Use of AI Tools}
+We used Claude Code (an AI coding assistant from Anthropic, with the Claude Opus 5.5 model) in this project. We did not use any other AI tools.
+\begin{itemize}
+    \item \textbf{Code:} the AI generated \texttt{matmul.c} (the tiled algorithm from the lecture slides, the untiled loop orders, the timing code and the correctness test), the plotting script and the build and run instructions for macOS and Windows in the README. We checked the code against the slides and relied on the correctness test.
+    \item \textbf{Running the tests:} on the Mac, the AI ran the build, tests and benchmarks. On Windows, Claude Code wrote small batch scripts that we ran on the laptop to build, test and benchmark the code.
+    \item \textbf{Analysis:} the AI wrote a first draft of the analysis for each machine, including the set counting. After it saw that small tiles were best, it suggested the extra $n = 1000$ test to check whether powers of two were the cause. It also cross-checked the Windows analysis against the raw CSV files.
+    \item \textbf{Report:} the AI wrote a first draft of this report from our analyses and our midterm plan.
+\end{itemize}
+Everything (code, numbers, explanations and text) was checked and edited by us. Our experience was mostly positive. The AI made it much faster to get from the plan to working code and results on two operating systems, and it helped with practical problems like running the benchmark only on the P-cores of the i7. On the other hand, we had to check its explanations carefully. Some numbers it needs are guesses (like the M5 clock speed), and some results (like why $T = 8$ beats $T = 16$ on the M5) it could not explain either. We think the AI was most useful when we treated its explanations as ideas to test, not as answers.
+
+\begin{thebibliography}{00}
+\bibitem{b1} R. E. Bryant and D. R. O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed. Boston, MA: Pearson, 2016.
+\bibitem{b2} J. L. Hennessy and D. A. Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed. Cambridge, MA: Morgan Kaufmann, 2017.
+\bibitem{b3} M. S. Lam, E. E. Rothberg, and M. E. Wolf, ``The cache performance and optimizations of blocked algorithms,'' in \textit{Proc. 4th Int. Conf. Architectural Support for Programming Languages and Operating Systems (ASPLOS)}, 1991, pp. 63--74.
+\bibitem{b4} K. Goto and R. A. van de Geijn, ``Anatomy of high-performance matrix multiplication,'' \textit{ACM Trans. Math. Softw.}, vol. 34, no. 3, pp. 12:1--12:25, May 2008.
+\bibitem{b5} ``Tiling Matrix Multiply,'' lecture slides, COMP/ELEC 425/554, Rice University, Fall 2025.
+\bibitem{b6} U. Drepper, ``What every programmer should know about memory,'' Red Hat, Inc., Tech. Rep., Nov. 2007.
+\bibitem{b7} Intel Corporation, \textit{Intel 64 and IA-32 Architectures Optimization Reference Manual}, 2023.
+\end{thebibliography}
+
+\end{document}

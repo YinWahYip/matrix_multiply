@@ -23,6 +23,17 @@ The results and our discussion are in **[ANALYSIS.md](ANALYSIS.md)** (Apple M5) 
 | `results/windows/` | Our results from the Intel Core i7 Windows laptop |
 | `ANALYSIS.md` | What we found on the Apple M5 |
 | `ANALYSIS_WINDOWS.md` | What we found on the Intel i7, and the comparison |
+| `reports/` | The two final IEEE reports (LaTeX source and PDF): `loop_order.pdf`, `tiling.pdf`, and `combined.pdf` with both |
+
+**Building the reports** (needs [tectonic](https://tectonic-typesetting.github.io), e.g. `brew install tectonic`):
+
+```bash
+.venv/bin/python reports/make_figures.py
+```
+
+```bash
+cd reports && tectonic loop_order.tex && tectonic tiling.tex && tectonic combined.tex
+```
 
 ## How the code works
 
